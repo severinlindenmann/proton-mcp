@@ -2,6 +2,7 @@
 # Unknown keys are refused, so a typo is an error, not a silently ignored rule.
 
 listen = "127.0.0.1:8025"            # loopback only; anything else is refused
+time_zone = "Europe/Zurich"          # for calendar times
 web_url = "https://mail.proton.me/u/0"   # optional: links to mails and drafts (the /u/N your browser uses)
 audit_log = "/Users/protonmcp/.config/proton-mcp/audit.jsonl"
 
@@ -49,6 +50,11 @@ max_mb = 15                          # per read attachment, and in total per dra
 # [notify]
 # webhook_url = "https://..."        # POSTs new mail ids (never content)
 # every_seconds = 60
+
+# Proton Calendar, read only (list_events). The share link file holds the calendar's key: mode 600.
+# [[calendar]]
+# name = "Personal"
+# url_file = "/Users/protonmcp/.config/proton-mcp/calendar-personal-url"
 
 # One block per client. Make a token with: proton-mcp token <name>
 [[client]]

@@ -8,6 +8,7 @@
 
 use std::{path::Path, process::ExitCode, sync::Arc};
 
+mod calendar;
 mod config;
 mod gateway;
 mod imap;

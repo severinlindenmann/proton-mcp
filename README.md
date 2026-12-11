@@ -33,6 +33,7 @@ orch Personal > Mail ── proton-mcp way (MCP client) ────────
 | `mark_mail` | Read/unread and star/unstar, only on readable mail (`organize.mark`) |
 | `move_mail` | Only to the folders in `organize.move_to`; Trash, Spam, Drafts and Sent are refused in the config |
 | `finish_mail` | Takes the agent label off a mail (`organize.remove_label`); the mail itself stays where it is |
+| `list_events` | Proton Calendar events in a date range, read only, from the calendar's share link (see Calendar) |
 
 Drafts and mails can carry attachments (`attachments: [{name, data_base64}]`, programs and scripts refused,
 `attachments.max_mb` in total) and inline images: Markdown `![logo](cid:logo.png)` or HTML `<img src="cid:logo.png">`
@@ -162,10 +163,30 @@ Layout: `policy.rs` (rules, no I/O), `config.rs`, `imap.rs` and `smtp.rs` (minim
 `mail.rs` (parse and build), `gateway.rs` (the core every tool goes through), `mcp.rs` (MCP tools and the token
 check), `way.rs` (orch Personal plug-in).
 
-## Later: calendar
+## Calendar (read only)
 
-Proton Calendar has no Bridge and no CalDAV support. A `calendar` part would read a calendar's read-only share
-link (ICS) as its own module behind the same token rules.
+Proton Calendar has no CalDAV and isn't in Bridge. Its only official way out is a calendar's **share link**
+(Settings → Calendars → the calendar → Share with anyone → Create link), which serves the calendar as an ICS file:
+**Full view** gives titles, places and notes, **Limited view** only busy times. Editing is only possible with
+unofficial tools that log into the whole Proton account through Proton's private API, so proton-mcp reads only.
+
+The link contains the calendar's decryption key. Keep it in a file only the gateway user can read:
+
+```sh
+sudo -u protonmcp -H sh -c 'umask 077; cat > ~/.config/proton-mcp/calendar-personal-url'   # paste, Enter, Ctrl-D
+```
+
+```toml
+time_zone = "Europe/Zurich"          # top of the config
+
+[[calendar]]
+name = "Personal"
+url_file = "/Users/protonmcp/.config/proton-mcp/calendar-personal-url"
+```
+
+`list_events` (from a date, up to 92 days, one calendar or all) expands repeating events, leaves out cancelled ones
+and applies moved single dates. Only `https://calendar.proton.me/` links are fetched, redirects aren't followed,
+errors never repeat the link, and the calendar is cached for 5 minutes. Deleting the link in Proton stops access.
 
 ## License
 

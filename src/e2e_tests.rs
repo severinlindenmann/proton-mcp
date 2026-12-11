@@ -264,10 +264,16 @@ per_hour = 3
 mark = true
 move_to = ["Folders/agent"]
 remove_label = true
+[[calendar]]
+name = "Personal"
+url_file = "{calfile}"
+[[calendar]]
+name = "Foreign"
+url_file = "{foreign}"
 [[client]]
 name = "full"
 token_sha256 = "{full}"
-tools = ["list_mail", "search_mail", "read_mail", "create_draft", "send_mail", "read_attachment", "mark_mail", "move_mail", "finish_mail"]
+tools = ["list_mail", "search_mail", "read_mail", "create_draft", "send_mail", "read_attachment", "mark_mail", "move_mail", "finish_mail", "list_events"]
 [[client]]
 name = "drafter"
 token_sha256 = "{drafter}"
@@ -275,9 +281,13 @@ tools = ["list_mail", "search_mail", "read_mail", "create_draft"]
 "#,
         audit = dir.join("audit.jsonl").display(),
         pw = pw.display(),
+        calfile = dir.join("cal-url").display(),
+        foreign = dir.join("foreign-url").display(),
         full = policy::token_sha256("full-token"),
         drafter = policy::token_sha256("drafter-token"),
     );
+    std::fs::write(dir.join("cal-url"), "https://calendar.proton.me/api/calendar/v1/url/x/calendar.ics\n").unwrap();
+    std::fs::write(dir.join("foreign-url"), "https://evil.example/calendar.ics\n").unwrap();
     let cfg: Config = toml::from_str(&cfg).unwrap();
     cfg.validate().unwrap();
     Setup { gw: Arc::new(Gateway::new(cfg)), bridge }
@@ -473,6 +483,24 @@ fn the_agents_own_sent_mail_gets_its_label() {
     assert!(b.imap_log.iter().any(|l| l.ends_with(&format!("UID SEARCH HEADER Message-ID \"{}\"", mid[12..].trim()))));
     assert!(b.imap_log.iter().any(|l| l.ends_with("UID COPY 500 \"Labels/agent\"")), "{:?}", b.imap_log);
     assert_only_allowed_imap(&b);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calendar_reads_through_mcp_and_refuses_foreign_links() {
+    let s = setup();
+    s.gw.cache_calendar("Personal", crate::calendar::tests::ICS);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = mcp::router(s.gw.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ev = call(port, "full-token", "list_events", json!({"from": "2026-12-14", "days": 3, "calendar": "Personal"})).await.unwrap();
+    assert!(ev.contains("Standup, team") && ev.contains("Standup (moved)") && !ev.contains("Christmas"), "{ev}");
+    let e = call(port, "full-token", "list_events", json!({"from": "2026-12-14", "calendar": "Foreign"})).await.unwrap_err();
+    assert!(e.contains("Proton share link") && !e.contains("evil.example"), "{e}");
+    let e = call(port, "drafter-token", "list_events", json!({})).await.unwrap_err();
+    assert!(e.contains("not allowed for this client"));
+    let e = call(port, "full-token", "list_events", json!({"calendar": "Nope"})).await.unwrap_err();
+    assert!(e.contains("Personal, Foreign"), "{e}");
 }
 
 #[test]

@@ -22,6 +22,7 @@ pub enum Tool {
     MarkMail,
     MoveMail,
     FinishMail,
+    ListEvents,
 }
 
 impl Tool {
@@ -36,6 +37,7 @@ impl Tool {
             Tool::MarkMail => "mark_mail",
             Tool::MoveMail => "move_mail",
             Tool::FinishMail => "finish_mail",
+            Tool::ListEvents => "list_events",
         }
     }
 }

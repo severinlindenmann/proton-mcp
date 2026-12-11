@@ -22,6 +22,8 @@ use crate::{
 
 pub struct Gateway {
     pub cfg: Config,
+    /// Calendar ICS text per calendar name, with the time it was fetched (kept 5 minutes).
+    cal_cache: Mutex<std::collections::HashMap<String, (std::time::Instant, String)>>,
     drafts: RateLimit,
     sends: RateLimit,
     audit: Mutex<()>,
@@ -120,8 +122,85 @@ impl Gateway {
             drafts: RateLimit::per_hour(cfg.drafts.per_hour),
             sends: RateLimit::per_hour(cfg.send.per_hour),
             cfg,
+            cal_cache: Mutex::new(std::collections::HashMap::new()),
             audit: Mutex::new(()),
         }
+    }
+
+    /// Events of the configured calendars between `from` (a date, default today) and `days` later.
+    pub async fn list_events(&self, client: &str, from: Option<&str>, days: Option<i64>, calendar: Option<&str>) -> Result<Vec<crate::calendar::Event>, String> {
+        use chrono::{NaiveDate, TimeZone};
+        self.allowed(client, Tool::ListEvents)?;
+        let zone: chrono_tz::Tz = self.cfg.time_zone.parse().map_err(|_| "bad time_zone".to_string())?;
+        let days = days.unwrap_or(7).clamp(1, crate::calendar::MAX_DAYS);
+        let day = match from {
+            Some(d) => NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").map_err(|_| "from: use YYYY-MM-DD".to_string())?,
+            None => chrono::Utc::now().with_timezone(&zone).date_naive(),
+        };
+        let start = zone
+            .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .ok_or("bad date")?
+            .with_timezone(&chrono::Utc);
+        let end = start + chrono::Duration::days(days);
+        let wanted: Vec<_> = self
+            .cfg
+            .calendars
+            .iter()
+            .filter(|c| calendar.is_none_or(|n| n.eq_ignore_ascii_case(&c.name)))
+            .collect();
+        if wanted.is_empty() {
+            return Err(format!(
+                "no such calendar; there are: {}",
+                self.cfg.calendars.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        let mut out = Vec::new();
+        for c in wanted {
+            let ics = self.fetch_calendar(c).await?;
+            out.extend(crate::calendar::events_between(&c.name, &ics, start, end, zone));
+        }
+        out.sort_by(|a, b| a.sort.cmp(&b.sort));
+        out.truncate(crate::calendar::MAX_EVENTS);
+        self.log(client, Tool::ListEvents, json!({"from": day.to_string(), "days": days, "events": out.len()}));
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    pub fn cache_calendar(&self, name: &str, ics: &str) {
+        self.cal_cache.lock().unwrap().insert(name.to_string(), (std::time::Instant::now(), ics.to_string()));
+    }
+
+    async fn fetch_calendar(&self, c: &crate::config::CalendarCfg) -> Result<String, String> {
+        if let Some((at, text)) = self.cal_cache.lock().unwrap().get(&c.name) {
+            if at.elapsed() < std::time::Duration::from_secs(300) {
+                return Ok(text.clone());
+            }
+        }
+        let url = std::fs::read_to_string(&c.url_file)
+            .map_err(|_| format!("calendar {}: its link file cannot be read", c.name))?;
+        let url = url.trim().to_string();
+        crate::calendar::check_link(&url)?;
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| e.to_string())?;
+        // Errors never repeat the link: it holds the calendar's key.
+        let resp = http.get(&url).send().await.map_err(|_| format!("calendar {}: Proton did not answer", c.name))?;
+        if !resp.status().is_success() {
+            return Err(format!("calendar {}: Proton answered {} (link deleted?)", c.name, resp.status().as_u16()));
+        }
+        let bytes = resp.bytes().await.map_err(|_| format!("calendar {}: download failed", c.name))?;
+        if bytes.len() > 20 * 1024 * 1024 {
+            return Err(format!("calendar {}: too large", c.name));
+        }
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        if !text.contains("BEGIN:VCALENDAR") {
+            return Err(format!("calendar {}: the link did not return a calendar", c.name));
+        }
+        self.cal_cache.lock().unwrap().insert(c.name.clone(), (std::time::Instant::now(), text.clone()));
+        Ok(text)
     }
 
     pub fn mailboxes(&self) -> Vec<MailboxInfo> {

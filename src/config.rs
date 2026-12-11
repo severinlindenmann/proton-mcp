@@ -31,8 +31,23 @@ pub struct Config {
     pub attachments: Attachments,
     #[serde(default)]
     pub notify: Notify,
+    /// Proton calendars, read only, from their share links.
+    #[serde(default, rename = "calendar")]
+    pub calendars: Vec<CalendarCfg>,
+    /// Time zone for calendar times and all-day events.
+    #[serde(default = "default_time_zone")]
+    pub time_zone: String,
     #[serde(default, rename = "client")]
     pub clients: Vec<Client>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarCfg {
+    /// Shown to the agent, e.g. "Personal".
+    pub name: String,
+    /// File holding the calendar's share link (it contains the decryption key: mode 600, gateway user only).
+    pub url_file: String,
 }
 
 /// What the agent may change on mail it can read. Everything is off unless listed.
@@ -202,6 +217,9 @@ fn default_sends_per_hour() -> u32 {
 fn default_max_recipients() -> usize {
     10
 }
+fn default_time_zone() -> String {
+    "Europe/Zurich".into()
+}
 fn default_sent_mailbox() -> String {
     "Sent".into()
 }
@@ -287,6 +305,18 @@ impl Config {
                 return Err("notify.every_seconds: at least 15".into());
             }
         }
+        if self.time_zone.parse::<chrono_tz::Tz>().is_err() {
+            return Err(format!("time_zone: unknown zone {}", self.time_zone));
+        }
+        let mut cal_names = std::collections::HashSet::new();
+        for c in &self.calendars {
+            if c.name.trim().is_empty() || c.name.len() > 60 || c.name.chars().any(char::is_control) {
+                return Err("calendar: give each calendar a short name".into());
+            }
+            if !cal_names.insert(c.name.to_lowercase()) {
+                return Err(format!("calendar {}: name used twice", c.name));
+            }
+        }
         let mut names = std::collections::HashSet::new();
         for c in &self.clients {
             if !names.insert(c.name.as_str()) {
@@ -297,6 +327,9 @@ impl Config {
             }
             if c.tools.contains(&Tool::SendMail) && !self.send.enabled {
                 return Err(format!("client {}: send_mail listed but send.enabled is false", c.name));
+            }
+            if c.tools.contains(&Tool::ListEvents) && self.calendars.is_empty() {
+                return Err(format!("client {}: list_events listed but no [[calendar]] is set", c.name));
             }
             if c.tools.contains(&Tool::MarkMail) && !self.organize.mark {
                 return Err(format!("client {}: mark_mail listed but organize.mark is false", c.name));
