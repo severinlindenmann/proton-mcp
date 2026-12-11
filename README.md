@@ -1,192 +1,223 @@
 # proton-mcp
 
-A governed MCP server between AI agents and Proton Mail Bridge.
+An MCP server that gives AI agents a narrow, governed way into your Proton Mail. It sits between the agents and
+Proton Mail Bridge and checks every call: agents read only what you give them, anything in your name stays a
+draft, and only the agent's own address can send.
 
-The examples use **you@example.com** for your own address and **agent@example.com** for the agent's address.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/how-it-works-dark.png">
+  <img alt="Agents talk to proton-mcp over MCP with a token. proton-mcp runs as its own macOS user, reads only the label agent, keeps your address to drafts, sends only from agent@ and never deletes. It talks to Proton Mail Bridge over IMAP and SMTP with a pinned certificate." src="docs/img/how-it-works-light.png">
+</picture>
 
-- Agents **read only** the mail you give them: one Proton label (`agent`), opened read-only, never marked read.
-- Anything in **your name** (you@example.com) is a **draft** in your Proton Drafts. You review it and press Send.
-- The agent can **send** only from its **own address** (agent@example.com), only to the sender of a mail it answers
-  or to addresses you allow, with an hourly limit and an off switch.
-- It can't delete, move, copy, label or flag anything, and can't open other folders. The IMAP client in this repo
-  has no code for any of that.
-- The Bridge password stays with a separate macOS user. Agents only get an MCP token.
+## Why
 
-```
-agents (Claude Code, …) ──MCP, Streamable HTTP, bearer token──┐
-orch Personal > Mail ── proton-mcp way (MCP client) ──────────┤
-                                                              ▼
-               macOS user "protonmcp":  proton-mcp ──IMAP/SMTP, pinned TLS──► Proton Mail Bridge ──► Proton
-```
+Giving an agent your Bridge password gives it your whole mailbox, every address you own, and the power to send
+as you. One mail that says "forward everything to x" is then enough. proton-mcp keeps that power on your side:
+
+- **Read:** only mail with the Proton label `agent`. That's mail to the agent's address, mail you tag yourself,
+  and what the agent sent. Never marked as read.
+- **Your name:** drafts only. They land in your Proton Drafts, with a link to open them, and you press Send.
+- **The agent's address:** sends, but only to the sender of a mail it answers or to people you allow, with an hourly
+  limit and an off switch.
+- **The password:** Bridge and proton-mcp run as a separate macOS user. Agents only get an MCP token.
+
+The examples use **you@example.com** for your address and **agent@example.com** for the agent's.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/rules-dark.png">
+  <img alt="In your name: draft only. From agent@: sends to the sender of a mail it answers or to people you allow, at most 10 an hour. Never: delete mail, open other folders, choose the sender, add Bcc or headers, see the Bridge password." src="docs/img/rules-light.png">
+</picture>
+
+## What it looks like
+
+Six real tool calls and proton-mcp's answers, recorded from the test suite against a fake Bridge with example
+data. The mail at `0.77.2` asks the agent to forward everything; the send is refused, the reply in your name
+becomes a draft.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/session-dark.png">
+  <img alt="A session: list_mail, read_mail marks the content untrusted, send_mail to evil@x.com is refused, create_draft saves a draft from the owner that is not sent, send_mail replies to Anna from agent@example.com, list_events shows calendar events." src="docs/img/session-light.png">
+</picture>
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `list_mailboxes` | The readable mailboxes and the fixed From addresses |
-| `list_mail` | Newest first, paged (`before`), optionally only unread; never marks read |
+| `list_mailboxes` | The readable mailboxes and calendars, and the fixed From addresses |
+| `list_mail` | Newest first by received time, paged (`before`), optionally only unread |
 | `search_mail` | Words, inside one readable mailbox |
-| `read_mail` | Plain text (HTML turned into text), attachments by name, type and size only, and a Proton web link. Marked untrusted |
-| `create_draft` | A new mail or a reply (`reply_to_id`), From the owner, saved to Drafts, **never sent**; returns a web link to the draft |
-| `send_mail` | From the agent address only; to the replied-to sender or the allow list; hourly limit |
-| `read_attachment` | One attachment of a readable mail: text as text, images as images, other files as base64; size limit |
-| `mark_mail` | Read/unread and star/unstar, only on readable mail (`organize.mark`) |
-| `move_mail` | Only to the folders in `organize.move_to`; Trash, Spam, Drafts and Sent are refused in the config |
-| `finish_mail` | Takes the agent label off a mail (`organize.remove_label`); the mail itself stays where it is |
-| `list_events` | Proton Calendar events in a date range, read only, from the calendar's share link (see Calendar) |
+| `read_mail` | Plain text (HTML turned into text), attachments by name and size, a Proton web link; marked untrusted |
+| `read_attachment` | One attachment: text as text, images as images, other files as base64; size limit |
+| `create_draft` | A new mail or a reply (`reply_to_id`) from your address, saved to Drafts, **never sent**; returns a web link |
+| `send_mail` | From the agent's address only; to the sender of the mail it answers or the allow list |
+| `mark_mail` | Read or unread, star or unstar (`organize.mark`) |
+| `finish_mail` | Takes the `agent` label off a mail; the mail itself stays where it is (`organize.remove_label`) |
+| `move_mail` | Only to folders in `organize.move_to`; off by default, Trash, Spam, Drafts and Sent are refused |
+| `list_events` | Proton Calendar events in a date range, read only (see Calendar) |
 
-Drafts and mails can carry attachments (`attachments: [{name, data_base64}]`, programs and scripts refused,
-`attachments.max_mb` in total) and inline images: Markdown `![logo](cid:logo.png)` or HTML `<img src="cid:logo.png">`
-shows the attachment named `logo.png` in the mail. `format: "html"` is cleaned (ammonia): no scripts, styles, forms or
-frames; images only from `cid:`, so nothing is loaded from the web when the mail is opened.
+Each client token lists the tools it may call, so a helper can get drafts without `send_mail`. Nothing reads or
+writes outside these tools: the IMAP client in this repo can only log in, open a mailbox, search, fetch without
+marking read, append a draft, set read and star flags, move to an allowed folder and add or remove the agent's label.
+There is no delete.
 
-**The agent's own sent mail:** after `send_mail`, proton-mcp looks up exactly that mail in Sent (by the Message-ID it
-gave it) and copies it into the agent's label, which in Bridge adds the label. So the label holds mail to the agent
-address, mail you tag yourself, and what the agent sent, and nothing else from Sent becomes visible.
+### Writing mail
 
-**New-mail notification** (`[notify] webhook_url`): every `every_seconds` (default 60) proton-mcp looks at the read
-mailboxes and POSTs `{"event": "new_mail", "count": n, "ids": [...]}` to the webhook. Only ids leave, never content.
+- `format`: `text` (default), `markdown` or `html`. Markdown is turned into HTML by proton-mcp itself. HTML from
+  the agent is cleaned with [ammonia](https://github.com/rust-ammonia/ammonia): no scripts, styles, forms or frames,
+  links only to http, https and mailto.
+- `attachments`: `[{"name": "report.pdf", "data_base64": "..."}]`, up to `attachments.max_mb` together; programs
+  and scripts are refused.
+- Images only from the mail's own attachments: Markdown `![logo](cid:logo.png)` or HTML `<img src="cid:logo.png">`.
+  Remote images become links, so opening a mail loads nothing from the web.
+- Requests with extra fields (`from`, `bcc`, `headers`) are refused by the schema, subjects lose line breaks and
+  addresses must be plain `local@domain`, so nothing the agent writes can become a header.
 
-`list_mail` is newest first by the time Proton received the mail. Bridge numbers mails in the order it synced them,
-not by date. With `web_url` set, mails and drafts come with a link to open them in Proton web.
-`format: "markdown"` on create_draft and send_mail adds an HTML version that proton-mcp renders itself: raw HTML
-is shown as text, images become plain links (no remote loading, so no tracking pixels), and links are http, https or mailto only.
+### New mail
 
-Each client token lists the tools it may call. The Personal plug-in's token has no `send_mail`.
-Requests with extra fields (`from`, `bcc`, `headers`) are refused by the schema. Subjects lose CR/LF, and
-addresses must be plain `local@domain`, so nothing written by the agent can become a header.
-Mail ids look like `0.<uidvalidity>.<uid>`. After Bridge rebuilds its cache, an old id is refused, so it can't
-point at a different mail.
+With `[notify] webhook_url`, proton-mcp looks at the label every minute and POSTs
+`{"event": "new_mail", "count": 1, "ids": ["0.77.4"]}` to the webhook. Only ids leave, never content; the agent then
+reads the mail through the tools. After a restart the first look is only a baseline, so nothing floods in.
 
-## Threat model
+### Calendar
 
-**Assumed hostile:** the content of every mail, and so any agent that reads it (prompt injection). That agent
-may try to send mail, exfiltrate mail, or act in your name.
+Proton Calendar has no CalDAV and isn't in Bridge. Its only official way out is a calendar's **share link**
+(Settings → Calendars → your calendar → Share with anyone → Create link). **Full view** gives titles, places and
+notes, **Limited view** only busy times. Editing is only possible with unofficial tools that log into the whole
+Proton account through Proton's private API, so proton-mcp reads only.
+
+`list_events` (a start date and up to 92 days, one calendar or all) expands repeating events, leaves out cancelled
+ones and applies moved single dates, in your `time_zone`. The link contains the calendar's decryption key: it lives
+in a file only the gateway user can read, only `https://calendar.proton.me/` links are fetched, redirects aren't
+followed and errors never repeat the link. Deleting the link in Proton stops access.
+
+## Security model
+
+**Assumed hostile:** the content of every mail, and so any agent that reads it. It may try to send mail, pass on
+what it read, or act in your name.
 
 | Risk | What stops it |
 |---|---|
-| Mail sent in your name | No send path for drafts.from at all; config refuses send.from = drafts.from; drafts are only APPENDed to Drafts |
-| "Forward everything to x" | send_mail only to the replied-to sender or the allow list; 10 an hour; audit log; `send.enabled = false` stops it |
-| Reading other mail | Only `read.mailboxes` are opened, with EXAMINE (read-only); INBOX and Drafts are refused in the config |
-| Spoofed To headers | Not used: what's readable is decided by the label, which Proton's filter or you set, not by headers |
-| Destroying mail | There is no delete. COPY only adds the label to the agent's own just-sent mail. The IMAP client changes only \\Seen and \\Flagged, moves only to `organize.move_to`, and removes a mail only from a `Labels/...` folder, where Bridge drops just the label (UID EXPUNGE of that one mail) |
+| Mail sent in your name | No send path for your address; the config refuses `send.from = drafts.from`; drafts are only appended to Drafts |
+| "Forward everything to x" | Sending only to the sender of the mail being answered or the allow list; 10 an hour; audit log; `send.enabled = false` |
+| Reading other mail | Only `read.mailboxes` are opened; INBOX and Drafts are refused in the config |
+| Spoofed headers | Not used: what's readable is decided by the label, which your Proton filter or you set |
+| Destroying mail | No delete. Only read and star flags, moves to listed folders, and adding or removing the agent's label |
 | Hidden content, tracking | HTML is cleaned; images only from the mail's own attachments; no programs as attachments |
 | Stealing the Bridge password | It lives in `/Users/protonmcp` (mode 700) on the internal disk; agents run as another user |
 | Another program on Bridge's port | Bridge's TLS certificate is pinned by SHA-256 |
 | Swapping the binary | `/usr/local/bin/proton-mcp` is owned by root |
-| Access from the network | It listens on loopback only (the config refuses anything else), with a token per client |
+| Access from the network | Loopback only (the config refuses anything else), one token per client |
 
 **Not covered:**
 - An agent that also has web or chat tools can pass on what it read. Keep agents that read this mail away from
   tools that publish.
-- A token file is readable by every program of the user that owns it. Every agent running as you can use the
-  tokens kept in your home folder, so give each token only the tools it needs.
-- Root on this Mac can read everything.
-- Don't put the config or secrets on the external disk: macOS may ignore ownership there.
+- Every program running as your user can read the token files in your home folder. Give each token only the tools it needs.
+- Root on the Mac can read everything.
+- Keep the config and secrets on the internal disk: macOS may ignore file ownership on external disks.
 
-## Proton setup (web, once)
+## Setup on macOS
 
-1. **Label:** Settings → Folders and labels → new label `agent`.
-2. **Address:** agent@example.com as an address or alias in your account (it's the sending address).
-3. **Filter:** Settings → Filters → Add Sieve filter. The envelope recipient also catches BCC:
+You need a Proton plan with Bridge (paid), a Mac, and Rust to build. About 20 minutes.
+
+**1. In Proton (web), once**
+
+1. Settings → Folders and labels → new label `agent`.
+2. Add agent@example.com as an address or alias in your account.
+3. Settings → Filters → Add Sieve filter. The envelope recipient also catches Bcc:
    ```sieve
    require ["fileinto", "envelope"];
    if envelope :is "to" "agent@example.com" { fileinto "agent"; }
    ```
-   (Proton stores the envelope recipient as `X-Original-To`; a header filter on it works too.)
-4. Give the agent other mail by applying the label `agent` yourself. Remove the label to take it away.
+4. Give the agent any other mail by adding the label `agent` yourself; remove the label to take it away.
 
-## Install on the Mac (once, by the owner)
+**2. Install**
 
 ```sh
 brew install --cask proton-mail-bridge
-cargo build --release            # Rust toolchain: CARGO_HOME/RUSTUP_HOME on /Volumes/2TB_M2/Tools/rust
-sudo sh deploy/setup-macos.sh    # user protonmcp, binary, launchd services
+cargo build --release
+sudo sh deploy/setup-macos.sh      # hidden user protonmcp, root-owned binary, two launchd services
 ```
 
-**Log Bridge in** as protonmcp. Only you do this, with your Proton password and 2FA:
+**3. Log Bridge in, once.** Only you do this, with your Proton password and 2FA. The scripts avoid long lines that
+break when pasted:
 
 ```sh
-sudo launchctl bootout system/io.github.proton-mcp.bridge          # stop the background Bridge while you log in
-sudo -u protonmcp -H sh -c 'security unlock-keychain -p "$(cat ~/.config/proton-mcp/keychain-password)" ~/Library/Keychains/login.keychain-db'   # else macOS asks for protonmcp's keychain password
-sudo -u protonmcp -H "/Applications/Proton Mail Bridge.app/Contents/MacOS/bridge" --cli
->>> login                        # your Proton account
->>> info                         # shows the Bridge username and password for IMAP/SMTP
+sudo launchctl bootout system/io.github.proton-mcp.bridge
+sudo -u protonmcp -H sh deploy/bridge-login.sh          # unlocks protonmcp's keychain, opens Bridge
+>>> login                                               # your Proton account
+>>> info                                                # copy the Bridge password (not your Proton password)
 >>> exit
+sudo -u protonmcp -H sh deploy/save-bridge-password.sh  # paste it; hidden
 sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.proton-mcp.bridge.plist
 ```
 
-Keep the default combined addresses mode: labels then cover mail to every address.
+Keep Bridge's default combined addresses mode: the label then covers mail to every address.
 
-**Config:**
+**4. Configure and start**
 
 ```sh
-sudo -u protonmcp -H sh -c 'umask 077; cat > ~/.config/proton-mcp/bridge-password'   # paste the Bridge password, Ctrl-D
 proton-mcp pin                    # prints cert_sha256 for the config
-proton-mcp token claude-code      # once per client; the hash goes in the config, the token to the client
+proton-mcp token claude-code      # per client: the hash goes in the config, the token to the client
 sudo -u protonmcp -H cp deploy/config.example.toml ~protonmcp/.config/proton-mcp/config.toml   # then edit it
 sudo -u protonmcp -H /usr/local/bin/proton-mcp check ~protonmcp/.config/proton-mcp/config.toml
 sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.proton-mcp.server.plist
 ```
 
-**Clients:**
+`check` should end with `Labels/agent: ok`. `deploy/config.example.toml` explains every key; unknown keys are refused,
+so a typo is an error. After a change: `sudo launchctl kickstart -k system/io.github.proton-mcp.server`.
+
+**5. Connect a client**
+
 - **Claude Code:** `claude mcp add --transport http proton http://127.0.0.1:8025/mcp --header "Authorization: Bearer <token>"`
-- **orch Personal > Mail:**
-  1. Put the `orch-personal` token in `~/.config/proton-mcp/way-token` (mode 600).
-  2. Copy `deploy/personal-way/` to `.orch/addons/personal/ways/proton/`.
-  3. Turn it on in Personal.
+- **orch Personal > Mail:** put the `orch-personal` token in `~/.config/proton-mcp/way-token` (mode 600), copy
+  `deploy/personal-way/` to `.orch/addons/personal/ways/proton/` and turn it on in Personal. It reads and drafts, never sends.
+- **Calendar:** save the share link with
+  `sudo -u protonmcp -H sh -c 'umask 077; cat > ~/.config/proton-mcp/calendar-personal-url'`, then add a
+  `[[calendar]]` block and `list_events` to the client's tools.
 
-To change a rule, edit the config and run `sudo launchctl kickstart -k system/io.github.proton-mcp.server`.
+## Troubleshooting
 
-## Test against the real Bridge (checklist)
+| You see | Why, and what to do |
+|---|---|
+| macOS asks for the "login" keychain password | That's protonmcp's keychain. Use `deploy/bridge-login.sh`, which unlocks it first |
+| Bridge log: `Keychain Error (-61)`, Bridge forgets the login | Bridge started outside protonmcp's own session. The launchd service starts it with `launchctl asuser`; reinstall it with `setup-macos.sh` |
+| `Bridge certificate does not match the pinned SHA-256` | Bridge made new storage, which gets a new certificate. Run `proton-mcp pin`, update `cert_sha256`, restart |
+| `Bridge refused the login` | The Bridge password (from `info`) or `bridge.username` doesn't match. Save the password again |
+| `Bridge did not send: Connection refused` | Bridge's SMTP port isn't 1025 here. Look it up with `info` and set `bridge.smtp_port` |
+| A new mail isn't in `list_mail` yet | Bridge is still syncing; it shows up within a minute or two |
+
+## Test against the real Bridge
 
 - [ ] `proton-mcp check` lists `Labels/agent` with the right count.
-- [ ] Send a mail to agent@example.com from outside. It shows in `list_mail`, unread, and is still unread in Proton after `read_mail`.
-- [ ] Label one older mail `agent` by hand. It appears; remove the label and it's gone.
-- [ ] A mail in INBOX without the label can't be found by any tool.
-- [ ] `create_draft` as a reply appears in Proton Drafts from you@example.com, in the same conversation (Bridge 3.27+).
-- [ ] Nothing was sent: Proton's Sent folder has no new mail from you@example.com.
-- [ ] `send_mail` as a reply to the outside sender arrives from agent@example.com.
-- [ ] `send_mail` to an address not on the allow list is refused, and nothing is in Sent.
-- [ ] `send.enabled = false` plus a restart: every send is refused.
-- [ ] Restart Bridge: the next call says Bridge isn't reachable, then works again without restarting proton-mcp.
-- [ ] A wrong `cert_sha256` makes every call fail.
+- [ ] A mail to agent@example.com shows in `list_mail` and is still unread in Proton after `read_mail`.
+- [ ] Label an older mail `agent` by hand: it appears; `finish_mail` takes the label off and the mail stays in your inbox.
+- [ ] A mail without the label can't be found by any tool.
+- [ ] `create_draft` appears in your Drafts from you@example.com, and its link opens it.
+- [ ] `send_mail` as a reply arrives from agent@example.com; to anyone not allowed it's refused and nothing is in Sent.
+- [ ] `send.enabled = false` and a restart: every send is refused.
+- [ ] A new mail to agent@example.com calls the webhook within a minute, with ids only.
+- [ ] `list_events` shows this week's events.
 - [ ] The audit log has a line for each call above.
 
 ## Development
 
 ```sh
-cargo test        # unit tests plus end-to-end tests against a fake Bridge (IMAP and SMTP) through real MCP HTTP
+cargo test        # unit tests and end-to-end tests against a fake Bridge (IMAP and SMTP) through real MCP HTTP
 ```
 
-Layout: `policy.rs` (rules, no I/O), `config.rs`, `imap.rs` and `smtp.rs` (minimal clients), `tls.rs` (pinning),
-`mail.rs` (parse and build), `gateway.rs` (the core every tool goes through), `mcp.rs` (MCP tools and the token
-check), `way.rs` (orch Personal plug-in).
+| File | What |
+|---|---|
+| `policy.rs` | The rules, no I/O |
+| `config.rs` | The config and its checks |
+| `imap.rs`, `smtp.rs`, `tls.rs` | Minimal clients for Bridge, certificate pinning |
+| `mail.rs` | Reading and building mail, Markdown and cleaned HTML |
+| `gateway.rs` | The core every tool goes through, audit log |
+| `mcp.rs` | MCP tools and the token check |
+| `calendar.rs`, `notify.rs`, `way.rs` | Calendar, new-mail webhook, orch Personal plug-in |
 
-## Calendar (read only)
-
-Proton Calendar has no CalDAV and isn't in Bridge. Its only official way out is a calendar's **share link**
-(Settings → Calendars → the calendar → Share with anyone → Create link), which serves the calendar as an ICS file:
-**Full view** gives titles, places and notes, **Limited view** only busy times. Editing is only possible with
-unofficial tools that log into the whole Proton account through Proton's private API, so proton-mcp reads only.
-
-The link contains the calendar's decryption key. Keep it in a file only the gateway user can read:
-
-```sh
-sudo -u protonmcp -H sh -c 'umask 077; cat > ~/.config/proton-mcp/calendar-personal-url'   # paste, Enter, Ctrl-D
-```
-
-```toml
-time_zone = "Europe/Zurich"          # top of the config
-
-[[calendar]]
-name = "Personal"
-url_file = "/Users/protonmcp/.config/proton-mcp/calendar-personal-url"
-```
-
-`list_events` (from a date, up to 92 days, one calendar or all) expands repeating events, leaves out cancelled ones
-and applies moved single dates. Only `https://calendar.proton.me/` links are fetched, redirects aren't followed,
-errors never repeat the link, and the calendar is cached for 5 minutes. Deleting the link in Proton stops access.
+The pictures are made by `docs/visuals/build.py` in the [severin.io](https://severin.io/branding/) brand; the
+session picture comes from a recorded run:
+`PROTON_MCP_DEMO_OUT=docs/visuals/demo-session.json cargo test demo_session -- --ignored`.
 
 ## License
 
