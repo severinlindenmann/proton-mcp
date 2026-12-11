@@ -1,0 +1,25 @@
+[package]
+name = "proton-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Governed MCP server between AI agents and Proton Mail Bridge"
+
+[dependencies]
+ammonia = "4.2.6"
+axum = "0.8.9"
+base64 = "0.23.1"
+getrandom = "0.4.4"
+hex = "0.4.3"
+http = "1.6.0"
+mail-builder = "2.0.1"
+mail-parser = "1.0.4"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+rmcp = { version = "3.13.0", features = ["server", "client", "transport-streamable-http-server", "transport-streamable-http-client-reqwest", "macros"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "time", "sync", "signal"] }
+toml = "1.2.3"

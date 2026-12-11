@@ -1,0 +1,13 @@
+# orch Personal > Mail: Proton through proton-mcp. Read and drafts only; there is no way to send here.
+# Copy this folder to .orch/addons/personal/ways/proton/ and turn it on in Personal.
+# Replace YOU with your macOS user name. The token file holds the token of the "orch-personal" client (tools without send_mail), mode 600.
+name = "Proton (proton-mcp)"
+part = "mail"
+selfcheck = ["/usr/local/bin/proton-mcp", "way", "http://127.0.0.1:8025/mcp", "/Users/YOU/.config/proton-mcp/way-token"]
+
+[actions]
+accounts = ["/usr/local/bin/proton-mcp", "way", "http://127.0.0.1:8025/mcp", "/Users/YOU/.config/proton-mcp/way-token"]
+list = ["/usr/local/bin/proton-mcp", "way", "http://127.0.0.1:8025/mcp", "/Users/YOU/.config/proton-mcp/way-token"]
+find = ["/usr/local/bin/proton-mcp", "way", "http://127.0.0.1:8025/mcp", "/Users/YOU/.config/proton-mcp/way-token"]
+show = ["/usr/local/bin/proton-mcp", "way", "http://127.0.0.1:8025/mcp", "/Users/YOU/.config/proton-mcp/way-token"]
+draft = ["/usr/local/bin/proton-mcp", "way", "http://127.0.0.1:8025/mcp", "/Users/YOU/.config/proton-mcp/way-token"]

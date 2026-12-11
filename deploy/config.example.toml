@@ -1,0 +1,62 @@
+# proton-mcp config. Lives at /Users/protonmcp/.config/proton-mcp/config.toml, owner protonmcp, mode 600.
+# Unknown keys are refused, so a typo is an error, not a silently ignored rule.
+
+listen = "127.0.0.1:8025"            # loopback only; anything else is refused
+web_url = "https://mail.proton.me/u/0"   # optional: links to mails and drafts (the /u/N your browser uses)
+audit_log = "/Users/protonmcp/.config/proton-mcp/audit.jsonl"
+
+[bridge]
+host = "127.0.0.1"
+imap_port = 1143
+smtp_port = 1025
+security = "starttls"                # Bridge default; "tls" if Bridge is set to SSL
+username = "you@example.com"   # the Bridge login shown by `info` in Bridge's CLI
+password_file = "/Users/protonmcp/.config/proton-mcp/bridge-password"   # the Bridge password (not your Proton password)
+cert_sha256 = "<run: proton-mcp pin>"
+
+[read]
+# Only these mailboxes are ever opened, read-only. INBOX and Drafts are refused.
+mailboxes = ["Labels/agent"]
+
+[drafts]
+# Every draft is from this address. Drafts are saved in Proton and never sent by proton-mcp.
+from = "you@example.com"
+from_name = "Your Name"
+mailbox = "Drafts"
+per_hour = 20
+
+[send]
+# The kill switch: false makes send_mail refuse everything.
+enabled = true
+# The only address mail is ever sent from. Must differ from drafts.from.
+from = "agent@example.com"
+from_name = "My agent"
+# Who may receive besides the sender of a mail the agent answers: exact addresses or "@domain".
+allow = []
+allow_reply_to_sender = true
+per_hour = 10
+max_recipients = 10
+
+# What the agent may change on mail it can read. All off unless set.
+[organize]
+mark = false                         # mark_mail: read/unread, star
+move_to = []                         # move_mail: e.g. ["Folders/agent"] (create the folder in Proton first)
+remove_label = false                 # finish_mail: take the agent label off
+
+[attachments]
+max_mb = 15                          # per read attachment, and in total per draft or mail
+
+# [notify]
+# webhook_url = "https://..."        # POSTs new mail ids (never content)
+# every_seconds = 60
+
+# One block per client. Make a token with: proton-mcp token <name>
+[[client]]
+name = "claude-code"
+token_sha256 = "<from proton-mcp token claude-code>"
+tools = ["list_mail", "search_mail", "read_mail", "create_draft", "send_mail"]
+
+[[client]]
+name = "orch-personal"               # the Personal add-on's way in: never send
+token_sha256 = "<from proton-mcp token orch-personal>"
+tools = ["list_mail", "search_mail", "read_mail", "create_draft"]
