@@ -98,7 +98,7 @@ what it read, or act in your name.
 | Risk | What stops it |
 |---|---|
 | Mail sent in your name | No send path for your address; the config refuses `send.from = drafts.from`; drafts are only appended to Drafts |
-| "Forward everything to x" | Sending only to the sender of the mail being answered or the allow list; 10 an hour; audit log; `send.enabled = false` |
+| "Forward everything to x" | Sending only to the sender of the mail being answered or the allow list; 10 an hour; audit log; `send.enabled = false`. With `allow = ["*"]` only the hourly limit, the audit log and the off switch are left |
 | Reading other mail | Only `read.mailboxes` are opened; INBOX and Drafts are refused in the config |
 | Spoofed headers | Not used: what's readable is decided by the label, which your Proton filter or you set |
 | Destroying mail | No delete. Only read and star flags, moves to listed folders, and adding or removing the agent's label |
