@@ -2,6 +2,7 @@
 //! blocking thread. A new Bridge connection per call keeps it simple and survives Bridge restarts.
 
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::Path,
@@ -346,6 +347,27 @@ impl Gateway {
                 out.insert(i, (v, uids.into_iter().collect()));
             }
             Ok(out)
+        })();
+        imap.logout();
+        res
+    }
+
+    /// Proton's own id of each of these mails (it stays the same when Bridge renumbers a mailbox), or None
+    /// when the mailbox got a new UIDVALIDITY in the meantime.
+    pub fn proton_ids(&self, mailbox: usize, validity: u32, uids: &[u32]) -> Result<Option<Vec<(u32, Option<String>)>>, String> {
+        let name = self.mailbox(mailbox)?.to_string();
+        let mut imap = self.imap()?;
+        let res = (|| {
+            if imap.examine(&name).map_err(|e| e.to_string())? != validity {
+                return Ok(None);
+            }
+            let mut out = Vec::new();
+            for chunk in uids.chunks(200) {
+                let got = imap.fetch_header_fields_many(chunk, "X-PM-INTERNAL-ID").map_err(|e| e.to_string())?;
+                let by_uid: HashMap<u32, Option<String>> = got.into_iter().map(|f| (f.uid, mail::proton_id(&f.data))).collect();
+                out.extend(chunk.iter().map(|u| (*u, by_uid.get(u).cloned().flatten())));
+            }
+            Ok(Some(out))
         })();
         imap.logout();
         res

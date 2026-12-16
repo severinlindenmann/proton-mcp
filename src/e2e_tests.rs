@@ -21,7 +21,7 @@ const PASSWORD: &str = "bridge-pw-123";
 fn msg(uid: u32, from: &str, subject: &str, body: &str) -> Vec<u8> {
     format!(
         "From: {from}\r\nTo: agent@example.com\r\nSubject: {subject}\r\nDate: Thu, 10 Dec 2026 09:0{uid}:00 +0100\r\n\
-         Message-ID: <m{uid}@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+         Message-ID: <m{uid}@example.org>\r\nX-Pm-Internal-Id: pm{uid}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
     )
     .into_bytes()
 }
@@ -334,6 +334,17 @@ fn req(reply: Option<&str>, to: &[&str], subject: Option<&str>, body: &str) -> D
         format: crate::gateway::BodyFormat::Text,
         attachments: vec![],
     }
+}
+
+#[test]
+fn notify_reads_proton_ids_without_marking_read() {
+    let s = setup();
+    let ids = s.gw.proton_ids(0, 77, &[1, 2, 3]).unwrap().unwrap();
+    assert_eq!(ids, [(1, Some("pm1".into())), (2, Some("pm2".into())), (3, Some("pm3".into()))]);
+    assert!(s.gw.proton_ids(0, 78, &[1]).unwrap().is_none(), "a new UIDVALIDITY in the meantime: try again later");
+    let b = s.bridge.lock().unwrap();
+    assert!(b.imap_log.iter().any(|l| l.contains("UID FETCH 1,2,3 (UID BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)])")));
+    assert_only_allowed_imap(&b);
 }
 
 #[test]
