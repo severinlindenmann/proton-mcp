@@ -67,6 +67,11 @@ There is no delete.
   links only to http, https and mailto.
 - `attachments`: `[{"name": "report.pdf", "data_base64": "..."}]`, up to `attachments.max_mb` together; programs
   and scripts are refused.
+- Bigger files by path: `[{"path": "/Users/Shared/proton-outbox/report.pdf"}]` (the file's own name is used unless
+  you give `name`). Only regular files inside `attachments.folders` are read; links are followed first, so a link
+  or `..` that leads outside is refused, and so are the Bridge password, calendar link files and the audit log.
+  The audit log names each path. `list_mailboxes` shows the folders. The gateway user must be able to read the
+  folder (an ACL for it is enough); keep only what should be attached there and empty it afterwards.
 - Images only from the mail's own attachments: Markdown `![logo](cid:logo.png)` or HTML `<img src="cid:logo.png">`.
   Remote images become links, so opening a mail loads nothing from the web.
 - Requests with extra fields (`from`, `bcc`, `headers`) are refused by the schema, subjects lose line breaks and
@@ -103,6 +108,7 @@ what it read, or act in your name.
 | Spoofed headers | Not used: what's readable is decided by the label, which your Proton filter or you set |
 | Destroying mail | No delete. Only read and star flags, moves to listed folders, and adding or removing the agent's label |
 | Hidden content, tracking | HTML is cleaned; images only from the mail's own attachments; no programs as attachments |
+| Attaching private files | By path only from `attachments.folders` (off when empty); links and `..` are resolved before the check; the gateway's own files are refused; size limit; every path in the audit log |
 | Stealing the Bridge password | It lives in `/Users/protonmcp` (mode 700) on the internal disk; agents run as another user |
 | Another program on Bridge's port | Bridge's TLS certificate is pinned by SHA-256 |
 | Swapping the binary | `/usr/local/bin/proton-mcp` is owned by root |

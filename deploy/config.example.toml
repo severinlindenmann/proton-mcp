@@ -47,6 +47,7 @@ remove_label = false                 # finish_mail: take the agent label off
 
 [attachments]
 max_mb = 15                          # per read attachment, and in total per draft or mail
+# folders = ["/Users/Shared/proton-outbox"]   # attach files by path from here; the gateway user must read it
 
 # [notify]
 # webhook_url = "https://..."        # POSTs new mail ids (never content)

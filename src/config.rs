@@ -71,11 +71,14 @@ pub struct Attachments {
     /// Largest attachment read_attachment returns, and largest total of attachments in one draft or mail.
     #[serde(default = "default_attach_mb")]
     pub max_mb: u32,
+    /// Folders the agent may attach files from by path (absolute). Empty: attachments only as data_base64.
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 impl Default for Attachments {
     fn default() -> Self {
-        Self { max_mb: default_attach_mb() }
+        Self { max_mb: default_attach_mb(), folders: Vec::new() }
     }
 }
 
@@ -297,6 +300,20 @@ impl Config {
         if self.attachments.max_mb == 0 || self.attachments.max_mb > 25 {
             return Err("attachments.max_mb: 1 to 25 (Proton's limit)".into());
         }
+        // The gateway's own files (Bridge password, calendar links, audit log) must never be attachable.
+        let own: Vec<&str> = [self.bridge.password_file.as_str(), self.audit_log.as_str()]
+            .into_iter()
+            .chain(self.calendars.iter().map(|c| c.url_file.as_str()))
+            .collect();
+        for f in &self.attachments.folders {
+            let p = Path::new(f);
+            if !p.is_absolute() || p.parent().is_none() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return Err(format!("attachments.folders: {f} must be an absolute folder below /, without .."));
+            }
+            if own.iter().any(|o| Path::new(o).starts_with(p)) {
+                return Err(format!("attachments.folders: {f} holds the gateway's own files"));
+            }
+        }
         if let Some(u) = &self.notify.webhook_url {
             if !u.starts_with("https://") || u.chars().any(char::is_whitespace) {
                 return Err("notify.webhook_url: must be an https:// address".into());
@@ -442,6 +459,17 @@ tools = ["list_mail", "search_mail", "read_mail", "create_draft", "send_mail"]
         c.validate().unwrap();
         c.notify.webhook_url = Some("http://insecure".into());
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn attachment_folders_are_checked() {
+        let mut c = sample();
+        c.attachments.folders = vec!["/Users/Shared/outbox".into()];
+        c.validate().unwrap();
+        for bad in ["outbox", "/", "/Users/Shared/../x", "/tmp"] {
+            c.attachments.folders = vec![bad.into()];
+            assert!(c.validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

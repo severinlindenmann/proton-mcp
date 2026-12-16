@@ -87,7 +87,8 @@ pub struct WriteParams {
     /// from attachments of this mail ("cid:<file name>"). Markdown images work the same: ![logo](cid:logo.png).
     #[serde(default)]
     pub format: Option<BodyFormat>,
-    /// Files to attach (programs and scripts are refused). An attachment the HTML shows as cid:<name> is inline.
+    /// Files to attach (programs and scripts are refused), each as data_base64 or as a path to a file in an
+    /// allowed folder (list_mailboxes shows them). An attachment the HTML shows as cid:<name> is inline.
     #[serde(default)]
     pub attachments: Vec<AttachmentParam>,
 }
@@ -103,13 +104,20 @@ pub enum BodyFormat {
 #[derive(Debug, Deserialize, schemars::JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct AttachmentParam {
-    /// File name, e.g. "report.pdf" or "logo.png".
-    pub name: String,
+    /// File name, e.g. "report.pdf" or "logo.png". Needed with data_base64; with path the file's own name is used
+    /// when left out.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Optional; guessed from the name.
     #[serde(default)]
     pub content_type: Option<String>,
-    /// The file, base64.
-    pub data_base64: String,
+    /// The file, base64. Give this or path.
+    #[serde(default)]
+    pub data_base64: Option<String>,
+    /// Absolute path of a file in one of the allowed folders (attachment_folders in list_mailboxes), e.g. for big
+    /// files. Give this or data_base64.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema, Default)]
@@ -161,6 +169,7 @@ struct Mailboxes {
     move_to: Vec<String>,
     drafts_from: String,
     send_from: Option<String>,
+    attachment_folders: Vec<String>,
 }
 
 fn client_of(parts: &http::request::Parts) -> Result<String, ErrorData> {
@@ -199,14 +208,19 @@ fn to_request(p: WriteParams) -> DraftRequest {
         attachments: p
             .attachments
             .into_iter()
-            .map(|a| crate::gateway::AttachmentIn { name: a.name, content_type: a.content_type, data_base64: a.data_base64 })
+            .map(|a| crate::gateway::AttachmentIn {
+                name: a.name,
+                content_type: a.content_type,
+                data_base64: a.data_base64,
+                path: a.path,
+            })
             .collect(),
     }
 }
 
 #[tool_router(server_handler)]
 impl Server {
-    #[tool(description = "The mailboxes this gateway may read (only mail the owner labelled for the agent), and the fixed addresses drafts and sent mail use.")]
+    #[tool(description = "The mailboxes this gateway may read (only mail the owner labelled for the agent), the fixed addresses drafts and sent mail use, and the folders attachments may come from by path.")]
     async fn list_mailboxes(&self, Extension(parts): Extension<http::request::Parts>) -> Result<CallToolResult, ErrorData> {
         let _ = client_of(&parts)?;
         let s = &self.gw.cfg.send;
@@ -216,6 +230,7 @@ impl Server {
             move_to: self.gw.cfg.organize.move_to.clone(),
             drafts_from: self.gw.cfg.drafts.from.clone(),
             send_from: s.enabled.then(|| s.from.clone()),
+            attachment_folders: self.gw.cfg.attachments.folders.clone(),
         }))
     }
 

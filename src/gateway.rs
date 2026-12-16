@@ -2,8 +2,9 @@
 //! blocking thread. A new Bridge connection per call keeps it simple and survives Bridge restarts.
 
 use std::{
-    fs::OpenOptions,
-    io::Write,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::Path,
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -86,10 +87,13 @@ pub enum BodyFormat {
     Html,
 }
 
+/// One attachment: its content as data_base64, or a path to a file in one of attachments.folders.
 pub struct AttachmentIn {
-    pub name: String,
+    /// Needed with data_base64; with a path the file's own name is used when left out.
+    pub name: Option<String>,
     pub content_type: Option<String>,
-    pub data_base64: String,
+    pub data_base64: Option<String>,
+    pub path: Option<String>,
 }
 
 /// An attachment as read_attachment returns it.
@@ -392,13 +396,23 @@ impl Gateway {
         let mut total = 0usize;
         let mut out = Vec::new();
         for a in &req.attachments {
-            let name = policy::check_attachment_name(&a.name)?;
+            let (name, data) = match (&a.data_base64, &a.path) {
+                (Some(b64), None) => {
+                    let name = policy::check_attachment_name(a.name.as_deref().unwrap_or(""))?;
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(b64.trim())
+                        .map_err(|_| format!("{name}: data_base64 is not base64"))?;
+                    (name, data)
+                }
+                (None, Some(path)) => {
+                    let (file, data) = self.read_allowed_file(path, max - total)?;
+                    (policy::check_attachment_name(a.name.as_deref().unwrap_or(&file))?, data)
+                }
+                _ => return Err("give each attachment either data_base64 or path".into()),
+            };
             if out.iter().any(|o: &mail::OutAttachment| o.name == name) {
                 return Err(format!("{name}: two attachments with the same name"));
             }
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(a.data_base64.trim())
-                .map_err(|_| format!("{name}: data_base64 is not base64"))?;
             total += data.len();
             if total > max {
                 return Err(format!("attachments are larger than {} MB together", self.cfg.attachments.max_mb));
@@ -420,6 +434,51 @@ impl Gateway {
             }
         }
         Ok((text, html, out))
+    }
+
+    /// The attachment paths of a request, for the audit log.
+    fn paths(req: &DraftRequest) -> Vec<&str> {
+        req.attachments.iter().filter_map(|a| a.path.as_deref()).collect()
+    }
+
+    /// A regular file inside one of attachments.folders (after resolving links), at most `room` bytes.
+    /// Returns its file name and content.
+    fn read_allowed_file(&self, path: &str, room: usize) -> Result<(String, Vec<u8>), String> {
+        let refused = || format!("{path}: not a file in the folders attachments may come from");
+        if !Path::new(path).is_absolute() {
+            return Err(format!("{path}: give an absolute path"));
+        }
+        let real = fs::canonicalize(path).map_err(|_| refused())?;
+        let inside = self
+            .cfg
+            .attachments
+            .folders
+            .iter()
+            .filter_map(|f| fs::canonicalize(f).ok())
+            .any(|f| real.starts_with(&f) && real != f);
+        let own = [&self.cfg.bridge.password_file, &self.cfg.audit_log]
+            .into_iter()
+            .chain(self.cfg.calendars.iter().map(|c| &c.url_file))
+            .filter_map(|o| fs::canonicalize(o).ok())
+            .any(|o| o == real);
+        if !inside || own {
+            return Err(refused());
+        }
+        let file = real.file_name().and_then(|n| n.to_str()).ok_or_else(refused)?.to_string();
+        let mut f = fs::File::open(&real).map_err(|e| format!("{file}: cannot read it: {e}"))?;
+        let meta = f.metadata().map_err(|e| format!("{file}: {e}"))?;
+        if !meta.is_file() {
+            return Err(refused());
+        }
+        if meta.len() as usize > room {
+            return Err(format!("attachments are larger than {} MB together", self.cfg.attachments.max_mb));
+        }
+        let mut data = Vec::new();
+        Read::by_ref(&mut f).take(room as u64 + 1).read_to_end(&mut data).map_err(|e| format!("{file}: cannot read it: {e}"))?;
+        if data.len() > room {
+            return Err(format!("attachments are larger than {} MB together", self.cfg.attachments.max_mb));
+        }
+        Ok((file, data))
     }
 
     /// Opens the mailbox of a mail for changes and checks the id is still valid.
@@ -572,7 +631,7 @@ impl Gateway {
         })();
         imap.logout();
         match &res {
-            Ok(d) => self.log(client, Tool::CreateDraft, json!({"to": d.to, "subject": d.subject, "reply_to": req.reply_to_id})),
+            Ok(d) => self.log(client, Tool::CreateDraft, json!({"to": d.to, "subject": d.subject, "reply_to": req.reply_to_id, "files": Self::paths(&req)})),
             Err(e) => self.log(client, Tool::CreateDraft, json!({"refused": e})),
         }
         res
@@ -665,7 +724,7 @@ impl Gateway {
             Ok(SendResult { sent: true, from: s.from.clone(), to: all, subject, labelled })
         })();
         match &res {
-            Ok(r) => self.log(client, Tool::SendMail, json!({"to": r.to, "subject": r.subject, "reply_to": req.reply_to_id})),
+            Ok(r) => self.log(client, Tool::SendMail, json!({"to": r.to, "subject": r.subject, "reply_to": req.reply_to_id, "files": Self::paths(&req)})),
             Err(e) => self.log(client, Tool::SendMail, json!({"refused": e})),
         }
         res
