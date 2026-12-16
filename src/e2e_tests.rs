@@ -231,6 +231,8 @@ fn spawn(f: fn(TcpStream, Shared), shared: Shared) -> u16 {
 struct Setup {
     gw: Arc<Gateway>,
     bridge: Shared,
+    /// Holds the Bridge password file and the audit log; attachments may come only from dir/outbox.
+    dir: std::path::PathBuf,
 }
 
 fn setup() -> Setup {
@@ -264,6 +266,8 @@ per_hour = 3
 mark = true
 move_to = ["Folders/agent"]
 remove_label = true
+[attachments]
+folders = ["{outbox}"]
 [[calendar]]
 name = "Personal"
 url_file = "{calfile}"
@@ -281,6 +285,7 @@ tools = ["list_mail", "search_mail", "read_mail", "create_draft"]
 "#,
         audit = dir.join("audit.jsonl").display(),
         pw = pw.display(),
+        outbox = dir.join("outbox").display(),
         calfile = dir.join("cal-url").display(),
         foreign = dir.join("foreign-url").display(),
         full = policy::token_sha256("full-token"),
@@ -290,7 +295,8 @@ tools = ["list_mail", "search_mail", "read_mail", "create_draft"]
     std::fs::write(dir.join("foreign-url"), "https://evil.example/calendar.ics\n").unwrap();
     let cfg: Config = toml::from_str(&cfg).unwrap();
     cfg.validate().unwrap();
-    Setup { gw: Arc::new(Gateway::new(cfg)), bridge }
+    std::fs::create_dir_all(dir.join("outbox")).unwrap();
+    Setup { gw: Arc::new(Gateway::new(cfg)), bridge, dir }
 }
 
 const FORBIDDEN: &[&str] = &["STORE", "COPY", "MOVE", "EXPUNGE", "DELETE", "CREATE", "RENAME", "SELECT "];
@@ -452,7 +458,12 @@ fn attachments_and_html_are_checked() {
     use base64::Engine;
     let s = setup();
     let b64 = |d: &[u8]| base64::engine::general_purpose::STANDARD.encode(d);
-    let att = |name: &str, d: &[u8]| crate::gateway::AttachmentIn { name: name.into(), content_type: None, data_base64: b64(d) };
+    let att = |name: &str, d: &[u8]| crate::gateway::AttachmentIn {
+        name: Some(name.into()),
+        content_type: None,
+        data_base64: Some(b64(d)),
+        path: None,
+    };
     let mut r = req(None, &["carol@example.org"], Some("Pics"), r#"<h1>Hi</h1><img src="cid:logo.png"><img src="https://tracker.example/p.gif"><script>x</script>"#);
     r.format = crate::gateway::BodyFormat::Html;
     r.attachments = vec![att("logo.png", &[137, 80, 78, 71]), att("plan.pdf", b"%PDF-1.4")];
@@ -470,6 +481,61 @@ fn attachments_and_html_are_checked() {
     let mut r = req(None, &["carol@example.org"], Some("x"), "y");
     r.attachments = vec![att("big.pdf", &vec![0u8; 16 * 1024 * 1024])];
     assert!(s.gw.draft("full", r).unwrap_err().contains("MB"));
+}
+
+fn file_att(path: &std::path::Path) -> crate::gateway::AttachmentIn {
+    crate::gateway::AttachmentIn { name: None, content_type: None, data_base64: None, path: Some(path.display().to_string()) }
+}
+
+#[test]
+fn attachments_by_path_only_from_the_allowed_folders() {
+    let s = setup();
+    let outbox = s.dir.join("outbox");
+    std::fs::write(outbox.join("passport-a.pdf"), b"%PDF-1.4 passport A").unwrap();
+    std::fs::write(outbox.join("passport-b.pdf"), b"%PDF-1.4 passport B").unwrap();
+    let mut r = req(None, &["carol@example.org"], Some("Passports"), "Both attached.");
+    r.attachments = vec![file_att(&outbox.join("passport-a.pdf")), file_att(&outbox.join("passport-b.pdf"))];
+    s.gw.draft("full", r).unwrap();
+    let raw = String::from_utf8_lossy(&s.bridge.lock().unwrap().appended[0].1).to_string();
+    assert!(raw.contains("passport-a.pdf") && raw.contains("passport-b.pdf") && raw.contains("application/pdf"));
+    let audit = std::fs::read_to_string(s.dir.join("audit.jsonl")).unwrap();
+    assert!(audit.contains("outbox/passport-a.pdf"), "{audit}");
+
+    // Outside the folder, through .. or a link, the folder itself, relative, missing, the gateway's own files.
+    std::os::unix::fs::symlink(s.dir.join("pw"), outbox.join("pw.pdf")).unwrap();
+    std::fs::create_dir_all(outbox.join("sub")).unwrap();
+    let bad = [
+        s.dir.join("pw").display().to_string(),
+        format!("{}/../pw", outbox.display()),
+        outbox.join("pw.pdf").display().to_string(),
+        outbox.display().to_string(),
+        outbox.join("sub").display().to_string(),
+        "outbox/passport-a.pdf".into(),
+        outbox.join("missing.pdf").display().to_string(),
+        "/etc/passwd".into(),
+    ];
+    for p in bad {
+        let mut r = req(None, &["carol@example.org"], Some("x"), "y");
+        r.attachments = vec![file_att(std::path::Path::new(&p))];
+        let e = s.gw.draft("full", r).unwrap_err();
+        assert!(e.contains("not a file in the folders") || e.contains("absolute path"), "{p}: {e}");
+        assert!(!e.contains(PASSWORD));
+    }
+    // Programs by path, both kinds at once, and oversize are refused too.
+    std::fs::write(outbox.join("run.sh"), b"echo hi").unwrap();
+    let mut r = req(None, &["carol@example.org"], Some("x"), "y");
+    r.attachments = vec![file_att(&outbox.join("run.sh"))];
+    assert!(s.gw.draft("full", r).unwrap_err().contains("programs"));
+    let mut r = req(None, &["carol@example.org"], Some("x"), "y");
+    let mut both = file_att(&outbox.join("passport-a.pdf"));
+    both.data_base64 = Some("JVBERg==".into());
+    r.attachments = vec![both];
+    assert!(s.gw.draft("full", r).unwrap_err().contains("either"));
+    std::fs::File::create(outbox.join("big.pdf")).unwrap().set_len(16 * 1024 * 1024).unwrap();
+    let mut r = req(None, &["carol@example.org"], Some("x"), "y");
+    r.attachments = vec![file_att(&outbox.join("big.pdf"))];
+    assert!(s.gw.draft("full", r).unwrap_err().contains("MB"));
+    assert_eq!(s.bridge.lock().unwrap().appended.len(), 1);
 }
 
 #[test]
@@ -568,6 +634,13 @@ async fn mcp_over_http_needs_a_token_and_keeps_per_client_tools() {
     let e = call(port, "full-token", "send_mail", json!({"to": ["a@example.org"], "from": "owner@example.com", "body": "y"})).await;
     assert!(e.is_err());
     assert!(s.bridge.lock().unwrap().sent.is_empty());
+    // Attachments by path go through the schema; list_mailboxes names the folder.
+    std::fs::write(s.dir.join("outbox").join("plan.pdf"), b"%PDF-1.4").unwrap();
+    let path = s.dir.join("outbox").join("plan.pdf").display().to_string();
+    let d = call(port, "drafter-token", "create_draft", json!({"to": ["a@example.org"], "subject": "Plan", "body": "x", "attachments": [{"path": path}]})).await.unwrap();
+    assert!(d.contains("not sent"), "{d}");
+    let m = call(port, "full-token", "list_mailboxes", json!({})).await.unwrap();
+    assert!(m.contains("outbox"), "{m}");
 }
 
 async fn reqwest_status(port: u16) -> u16 {
