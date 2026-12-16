@@ -74,6 +74,10 @@ There is no delete.
   folder (an ACL for it is enough); keep only what should be attached there and empty it afterwards.
 - Images only from the mail's own attachments: Markdown `![logo](cid:logo.png)` or HTML `<img src="cid:logo.png">`.
   Remote images become links, so opening a mail loads nothing from the web.
+- A reply (`reply_to_id`) quotes the original under the answer the way Proton's web app does ("On <date>,
+  <sender> wrote:" and a `protonmail_quote` block), so Proton shows it folded behind "..."; the quoted HTML is
+  cleaned like the agent's and loses its images. With Proton Mail Bridge 3.27.2 or older the draft is only filed in
+  the conversation with Bridge PR [#538](https://github.com/ProtonMail/proton-bridge/pull/538).
 - Requests with extra fields (`from`, `bcc`, `headers`) are refused by the schema, subjects lose line breaks and
   addresses must be plain `local@domain`, so nothing the agent writes can become a header.
 
