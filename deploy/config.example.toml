@@ -32,7 +32,8 @@ enabled = true
 # The only address mail is ever sent from. Must differ from drafts.from.
 from = "agent@example.com"
 from_name = "My agent"
-# Who may receive besides the sender of a mail the agent answers: exact addresses or "@domain".
+# Who may receive besides the sender of a mail the agent answers: exact addresses, "@domain",
+# or "*" for everyone (then only per_hour, the audit log and enabled = false limit sending).
 allow = []
 allow_reply_to_sender = true
 per_hour = 10

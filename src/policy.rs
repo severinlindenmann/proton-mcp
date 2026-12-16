@@ -69,8 +69,11 @@ pub fn parse_address(s: &str) -> Result<String, String> {
     Ok(a.to_ascii_lowercase())
 }
 
-/// An allow entry: an exact address, or "@domain" for a whole domain (no subdomains).
+/// An allow entry: an exact address, "@domain" for a whole domain (no subdomains), or "*" for everyone.
 pub fn check_allow_entry(s: &str) -> Result<(), String> {
+    if s == "*" {
+        return Ok(());
+    }
     match s.strip_prefix('@') {
         Some(d) => parse_address(&format!("x@{d}")).map(|_| ()),
         None => parse_address(s).map(|_| ()),
@@ -144,7 +147,7 @@ pub fn check_send_recipients(
     }
     for r in recipients {
         let ok_reply = allow_reply_to_sender && reply_sender.iter().any(|s| s == r);
-        let ok_allow = allow.iter().any(|a| match a.strip_prefix('@') {
+        let ok_allow = allow.iter().any(|a| a == "*" || match a.strip_prefix('@') {
             Some(d) => r.rsplit_once('@').is_some_and(|(_, rd)| rd.eq_ignore_ascii_case(d)),
             None => a.eq_ignore_ascii_case(r),
         });
@@ -278,6 +281,8 @@ mod tests {
         check_allow_entry("x@example.org").unwrap();
         assert!(check_allow_entry("@").is_err());
         assert!(check_allow_entry("example.org").is_err());
+        check_allow_entry("*").unwrap();
+        assert!(check_allow_entry("**").is_err());
     }
 
     #[test]
@@ -323,6 +328,19 @@ mod tests {
         assert!(ok(&["friend@example.org", "stranger@evil.com"], &[], true).is_err());
         assert!(ok(&[], &[], true).is_err());
         assert!(ok(&["a@example.net", "b@example.net", "c@example.net", "d@example.net"], &[], true).is_err());
+    }
+
+    #[test]
+    fn send_rules_everyone() {
+        let allow = vec!["*".to_string()];
+        let ok = |r: &[&str]| {
+            let r: Vec<String> = r.iter().map(|s| s.to_string()).collect();
+            check_send_recipients(&r, &allow, &[], false, 3)
+        };
+        ok(&["stranger@evil.com"]).unwrap();
+        ok(&["a@x.org", "b@y.org", "c@z.org"]).unwrap();
+        assert!(ok(&[]).is_err());
+        assert!(ok(&["a@x.org", "b@x.org", "c@x.org", "d@x.org"]).is_err());
     }
 
     #[test]
