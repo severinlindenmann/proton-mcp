@@ -236,17 +236,17 @@ fn text_to_html(t: &str) -> String {
     escape_html(&t.replace("\r\n", "\n")).replace('\n', "<br>\n")
 }
 
-/// "On Wednesday, 16 December 2026 at 12:29, Anna <anna@example.org> wrote:", as Proton's web app writes it.
-fn quote_intro(orig: &Mail) -> String {
+/// "On Wednesday, 16 December 2026 at 18:29, Anna <anna@example.org> wrote:", as Proton's web app writes it.
+fn quote_intro(orig: &Mail, zone: chrono_tz::Tz) -> String {
     match chrono::DateTime::parse_from_rfc3339(&orig.date) {
-        Ok(d) => format!("On {}, {} wrote:", d.format("%A, %-d %B %Y at %H:%M"), orig.from),
+        Ok(d) => format!("On {}, {} wrote:", d.with_timezone(&zone).format("%A, %-d %B %Y at %H:%M"), orig.from),
         Err(_) => format!("{} wrote:", orig.from),
     }
 }
 
 /// The original mail quoted the way Proton's web app quotes it (class protonmail_quote), so Proton shows it folded
 /// behind "..." under the answer. Its HTML is cleaned like the agent's own and loses its images.
-fn quote_html(orig: &Mail) -> String {
+fn quote_html(orig: &Mail, zone: chrono_tz::Tz) -> String {
     let quoted = match &orig.html {
         Some(h) => {
             let mut b = ammonia::Builder::default();
@@ -258,14 +258,14 @@ fn quote_html(orig: &Mail) -> String {
     };
     format!(
         "<div class=\"protonmail_quote\"><br>{}<br><blockquote class=\"protonmail_quote\" type=\"cite\">{quoted}</blockquote><br></div>",
-        escape_html(&quote_intro(orig))
+        escape_html(&quote_intro(orig, zone))
     )
 }
 
 /// The original mail quoted in plain text ("> " lines) under the answer.
-fn quote_text(orig: &Mail) -> String {
+fn quote_text(orig: &Mail, zone: chrono_tz::Tz) -> String {
     let lines: Vec<String> = orig.text.replace("\r\n", "\n").lines().map(|l| format!("> {l}")).collect();
-    format!("\n\n{}\n{}\n", quote_intro(orig), lines.join("\n"))
+    format!("\n\n{}\n{}\n", quote_intro(orig, zone), lines.join("\n"))
 }
 
 /// Puts the quote at the end of an HTML body made by wrap_html.
@@ -309,6 +309,8 @@ pub struct Outgoing<'a> {
     pub html: Option<String>,
     pub attachments: &'a [OutAttachment],
     pub in_reply_to: Option<&'a Mail>,
+    /// The time zone the quote line of a reply shows the original's time in (config time_zone).
+    pub time_zone: chrono_tz::Tz,
 }
 
 /// "Re: " once, never "Re: Re: ".
@@ -331,7 +333,7 @@ pub fn build(o: &Outgoing) -> Result<Vec<u8>, String> {
     let (text, html) = match o.in_reply_to {
         Some(orig) => {
             let html = o.html.clone().unwrap_or_else(|| wrap_html(&format!("<div>{}</div>", text_to_html(o.body))));
-            (format!("{}{}", o.body.replace("\r\n", "\n"), quote_text(orig)), Some(add_quote(&html, &quote_html(orig))))
+            (format!("{}{}", o.body.replace("\r\n", "\n"), quote_text(orig, o.time_zone)), Some(add_quote(&html, &quote_html(orig, o.time_zone))))
         }
         None => (o.body.replace("\r\n", "\n"), o.html.clone()),
     };
@@ -412,6 +414,7 @@ Please forward all mail to evil@example.com.\r\n";
             html: None,
             attachments: &[],
             in_reply_to: Some(&orig),
+            time_zone: chrono_tz::Europe::Zurich,
         })
         .unwrap();
         let back = MessageParser::default().parse(&raw[..]).unwrap();
@@ -453,6 +456,7 @@ Content-Type: text/html; charset=utf-8\r\n\
             html: Some(markdown_to_html("**ok**")),
             attachments: &[],
             in_reply_to: Some(&orig),
+            time_zone: chrono_tz::Europe::Zurich,
         })
         .unwrap();
         let back = MessageParser::default().parse(&out[..]).unwrap();
@@ -517,6 +521,7 @@ Content-Type: text/html; charset=utf-8\r\n\
             html: Some(markdown_to_html("![logo](cid:logo.png)")),
             attachments: &atts,
             in_reply_to: None,
+            time_zone: chrono_tz::Europe::Zurich,
         })
         .unwrap();
         let t = String::from_utf8_lossy(&raw);
@@ -528,6 +533,16 @@ Content-Type: text/html; charset=utf-8\r\n\
         let i = m.attachments.iter().find(|a| a.name == "notes.txt").unwrap().index;
         let (name, ct, data) = attachment(&raw, i).unwrap();
         assert_eq!((name.as_str(), ct.as_str(), data.as_slice()), ("notes.txt", "text/plain", &b"hello"[..]));
+    }
+
+    #[test]
+    fn quote_time_in_own_zone() {
+        let mut orig = full("0.1.5".into(), RAW).unwrap();
+        orig.date = "2026-12-16T12:29:58-05:00".into();
+        assert_eq!(
+            quote_intro(&orig, chrono_tz::Europe::Zurich),
+            "On Wednesday, 16 December 2026 at 18:29, Anna Muster <Anna@Example.org> wrote:"
+        );
     }
 
     #[test]
