@@ -612,6 +612,7 @@ impl Gateway {
                 html,
                 attachments: &atts,
                 in_reply_to: orig.as_ref(),
+                time_zone: self.cfg.time_zone.parse().unwrap_or(chrono_tz::UTC),
             })?;
             let uid = imap
                 .append(&self.cfg.drafts.mailbox, "\\Draft \\Seen", &raw)
@@ -717,6 +718,7 @@ impl Gateway {
                 html,
                 attachments: &atts,
                 in_reply_to: orig.as_ref(),
+                time_zone: self.cfg.time_zone.parse().unwrap_or(chrono_tz::UTC),
             })?;
             let pw = self.cfg.bridge_password()?;
             smtp::send(&self.cfg.bridge, &pw, &s.from, &all, &raw).map_err(|e| format!("Bridge did not send: {e}"))?;
