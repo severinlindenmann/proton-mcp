@@ -85,7 +85,11 @@ There is no delete.
 
 With `[notify] webhook_url`, proton-mcp looks at the label every minute and POSTs
 `{"event": "new_mail", "count": 1, "ids": ["0.77.4"]}` to the webhook. Only ids leave, never content; the agent then
-reads the mail through the tools. After a restart the first look is only a baseline, so nothing floods in.
+reads the mail through the tools. A mail counts as new only once: proton-mcp remembers each reported mail by
+Proton's own id (`X-Pm-Internal-Id`, which stays the same when Bridge renumbers a mailbox) in `notify-seen.json` next to
+the audit log. So a restart, or Bridge rebuilding its cache and refilling the label bit by bit, reports nothing old,
+while mail that arrived while proton-mcp was stopped is still reported. The very first look of a new install only
+learns what is already in the label.
 
 ### Calendar
 

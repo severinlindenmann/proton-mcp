@@ -225,6 +225,18 @@ impl Imap {
         Ok(self.fetch(&cmd)?.into_iter().find(|f| f.uid == uid).map(|f| f.data))
     }
 
+    /// Just these header fields of many mails, without marking them read.
+    pub fn fetch_header_fields_many(&mut self, uids: &[u32], fields: &str) -> io::Result<Vec<Fetched>> {
+        if !fields.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ' ') {
+            return Err(err("bad header field list"));
+        }
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        self.fetch(&format!("UID FETCH {set} (UID BODY.PEEK[HEADER.FIELDS ({fields})])"))
+    }
+
     /// One whole mail, without marking it read.
     pub fn fetch_full(&mut self, uid: u32) -> io::Result<Option<Fetched>> {
         let cmd = format!("UID FETCH {uid} (UID FLAGS BODY.PEEK[])");
